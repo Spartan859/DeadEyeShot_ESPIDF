@@ -33,8 +33,32 @@ static bool s_device_connected = false;
 static std::string s_pending_ssid;
 static std::string s_pending_pass;
 static std::string s_device_name;
+static char s_bt_mac[18] = {0};
 static TaskHandle_t s_advertising_task = nullptr;
 static TaskHandle_t s_status_notify_task = nullptr;
+
+static void ensure_bt_mac_loaded(void)
+{
+    if (s_bt_mac[0] != '\0') {
+        return;
+    }
+    uint8_t mac[6] = {};
+    if (esp_read_mac(mac, ESP_MAC_BT) == ESP_OK) {
+        snprintf(s_bt_mac, sizeof(s_bt_mac), "%02X:%02X:%02X:%02X:%02X:%02X",
+                 mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+    }
+}
+
+const char *ble_service_get_device_name(void)
+{
+    return s_device_name.c_str();
+}
+
+const char *ble_service_get_bt_mac(void)
+{
+    ensure_bt_mac_loaded();
+    return s_bt_mac;
+}
 
 static void restart_advertising_task(void *arg)
 {
@@ -252,6 +276,7 @@ class DeviceNameCallbacks : public BLECharacteristicCallbacks {
 
 esp_err_t ble_service_init(void)
 {
+    ensure_bt_mac_loaded();
     s_device_name = load_device_name();
     BLEDevice::init(s_device_name.c_str());
 
