@@ -1,4 +1,5 @@
 #include "web_server.h"
+#include "ble_service.h"
 #include "camera_driver.h"
 #include "esp_log.h"
 #include "esp_http_server.h"
@@ -330,6 +331,46 @@ static bool json_has_active_value(const char *json, bool active)
                   : (strstr(json, "\"active\":false") || strstr(json, "\"active\": false"));
 }
 
+static void json_escape_string(const char *src, char *dst, size_t dst_size)
+{
+    if (!dst || dst_size == 0) {
+        return;
+    }
+    size_t out = 0;
+    if (src) {
+        for (size_t i = 0; src[i] != '\0' && out + 1 < dst_size; i++) {
+            unsigned char ch = (unsigned char)src[i];
+            if (ch == '"' || ch == '\\') {
+                if (out + 2 >= dst_size) {
+                    break;
+                }
+                dst[out++] = '\\';
+                dst[out++] = (char)ch;
+            } else if (ch < 0x20) {
+                continue;
+            } else {
+                dst[out++] = (char)ch;
+            }
+        }
+    }
+    dst[out] = '\0';
+}
+
+static esp_err_t api_device_info_handler(httpd_req_t *req)
+{
+    set_cors_headers(req);
+    httpd_resp_set_type(req, "application/json");
+
+    char escaped_name[64];
+    json_escape_string(ble_service_get_device_name(), escaped_name, sizeof(escaped_name));
+    char json[192];
+    snprintf(json, sizeof(json),
+             "{\"device_type\":\"camera\",\"bt_mac\":\"%s\",\"device_name\":\"%s\"}",
+             ble_service_get_bt_mac(), escaped_name);
+    httpd_resp_send(req, json, strlen(json));
+    return ESP_OK;
+}
+
 static esp_err_t api_camera_state_handler(httpd_req_t *req)
 {
     set_cors_headers(req);
@@ -355,10 +396,15 @@ static esp_err_t api_camera_state_handler(httpd_req_t *req)
         }
     }
 
-    char json[96];
-    snprintf(json, sizeof(json), "{\"active\":%s,\"capturing\":%s}",
+    char escaped_name[64];
+    json_escape_string(ble_service_get_device_name(), escaped_name, sizeof(escaped_name));
+    char json[256];
+    snprintf(json, sizeof(json),
+             "{\"active\":%s,\"capturing\":%s,\"device_type\":\"camera\",\"bt_mac\":\"%s\",\"device_name\":\"%s\"}",
              camera_wants_active() ? "true" : "false",
-             camera_is_active() ? "true" : "false");
+             camera_is_active() ? "true" : "false",
+             ble_service_get_bt_mac(),
+             escaped_name);
     httpd_resp_send(req, json, strlen(json));
     return ESP_OK;
 }
@@ -515,7 +561,7 @@ esp_err_t web_server_init(void)
 
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
     config.server_port = WEB_SERVER_PORT;
-    config.max_uri_handlers = 9;
+    config.max_uri_handlers = 10;
     config.max_open_sockets = 7;
     config.uri_match_fn = httpd_uri_match_wildcard;
 
@@ -532,6 +578,7 @@ esp_err_t web_server_init(void)
     httpd_uri_t api_uri  = { .uri = "/api/shot", .method = HTTP_GET, .handler = api_shot_handler };
     httpd_uri_t camera_state_get_uri = { .uri = "/api/camera/state", .method = HTTP_GET, .handler = api_camera_state_handler };
     httpd_uri_t camera_state_put_uri = { .uri = "/api/camera/state", .method = HTTP_PUT, .handler = api_camera_state_handler };
+    httpd_uri_t device_info_uri = { .uri = "/api/device/info", .method = HTTP_GET, .handler = api_device_info_handler };
     httpd_uri_t options_uri = { .uri = "/*", .method = HTTP_OPTIONS, .handler = options_handler };
 
     httpd_register_uri_handler(s_server, &options_uri);
@@ -543,6 +590,7 @@ esp_err_t web_server_init(void)
     httpd_register_uri_handler(s_server, &api_uri);
     httpd_register_uri_handler(s_server, &camera_state_get_uri);
     httpd_register_uri_handler(s_server, &camera_state_put_uri);
+    httpd_register_uri_handler(s_server, &device_info_uri);
 
     xTaskCreatePinnedToCore(video_task, "video_ws", VIDEO_TASK_STACK_SIZE,
                             NULL, 3, &s_video_task, 1);
