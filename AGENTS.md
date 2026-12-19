@@ -40,6 +40,13 @@
 - Build with: `idf.py build`
 - Flash with: `idf.py -b 115200 flash`
 
+## Firmware Packaging & GitHub Release
+- Package a clean firmware release archive from `main` with: `./scripts/package_firmware.sh`
+- The script outputs `dist/DeadEyeShot-ESP32S3-<short-hash>.zip` (do not publish `-dirty` archives).
+- After packaging a release archive, automatically publish it to GitHub Releases:
+  `gh release create fw-<short-hash> dist/DeadEyeShot-ESP32S3-<short-hash>.zip --target main --title "DeadEyeShot ESP32-S3 Firmware (<short-hash>)" --notes "<summary and SHA256>"`
+- Verify the published release with `gh release view fw-<short-hash>`.
+
 ## Simple Formatting
 - No em dashes, smart quotes, or decorative Unicode symbols.
 - Plain hyphens and straight quotes only.
