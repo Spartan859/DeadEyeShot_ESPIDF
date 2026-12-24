@@ -3,6 +3,7 @@
 #include "esp_log.h"
 #include "esp_wifi.h"
 #include "esp_event.h"
+#include "esp_timer.h"
 #include "nvs.h"
 #include <stdio.h>
 #include <string.h>
@@ -20,6 +21,65 @@ static char s_ssid[33] = {0};
 static char s_password[65] = {0};
 static char s_status[64] = "not_configured";
 static wifi_status_callback_t s_status_callback = NULL;
+static esp_timer_handle_t s_reconnect_timer = NULL;
+static int s_reconnect_attempt = 0;
+
+static void cancel_reconnect_timer(void)
+{
+    if (s_reconnect_timer) {
+        esp_timer_stop(s_reconnect_timer);
+    }
+}
+
+static void reconnect_timer_cb(void *arg)
+{
+    (void)arg;
+    if (s_started && s_has_credentials && !s_connected && !s_reconfiguring) {
+        esp_wifi_connect();
+    }
+}
+
+static void schedule_reconnect(void)
+{
+    static const int64_t backoff_ms[] = {1000, 2000, 5000};
+    int idx = s_reconnect_attempt < 3 ? s_reconnect_attempt : 2;
+    int64_t delay_ms = backoff_ms[idx];
+    if (s_reconnect_attempt < 3) {
+        s_reconnect_attempt++;
+    }
+    if (!s_reconnect_timer) {
+        const esp_timer_create_args_t args = {
+            .callback = &reconnect_timer_cb,
+            .name = "wifi_reconnect",
+        };
+        if (esp_timer_create(&args, &s_reconnect_timer) != ESP_OK) {
+            ESP_LOGE(TAG, "Failed to create reconnect timer");
+            return;
+        }
+    }
+    esp_timer_stop(s_reconnect_timer);
+    esp_timer_start_once(s_reconnect_timer, delay_ms * 1000LL);
+}
+
+static const char *disconnect_reason_to_status(uint8_t reason)
+{
+    switch (reason) {
+    case WIFI_REASON_NO_AP_FOUND:
+        return "wifi_ap_not_found";
+    case WIFI_REASON_AUTH_FAIL:
+    case WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT:
+    case WIFI_REASON_HANDSHAKE_TIMEOUT:
+    case WIFI_REASON_MIC_FAILURE:
+    case WIFI_REASON_AKMP_INVALID:
+        return "wifi_auth_failed";
+    case WIFI_REASON_AUTH_EXPIRE:
+    case WIFI_REASON_ASSOC_EXPIRE:
+    case WIFI_REASON_ASSOC_FAIL:
+        return "wifi_auth_timeout";
+    default:
+        return "disconnected";
+    }
+}
 
 static void set_status(const char *status)
 {
@@ -88,6 +148,11 @@ static esp_err_t apply_credentials(void)
     wifi_config_t wifi_config = {0};
     strncpy((char *)wifi_config.sta.ssid, s_ssid, sizeof(wifi_config.sta.ssid) - 1);
     strncpy((char *)wifi_config.sta.password, s_password, sizeof(wifi_config.sta.password) - 1);
+    wifi_config.sta.pmf_cfg.capable = false;
+    wifi_config.sta.pmf_cfg.required = false;
+
+    cancel_reconnect_timer();
+    s_reconnect_attempt = 0;
 
     bool restart_wifi = s_started;
     if (restart_wifi) {
@@ -129,11 +194,13 @@ static void wifi_event_handler(void *arg, esp_event_base_t event_base,
     if (event_base == WIFI_EVENT && event_id == WIFI_EVENT_STA_START) {
         s_started = true;
         s_reconfiguring = false;
+        s_reconnect_attempt = 0;
         if (s_has_credentials) {
             esp_wifi_connect();
             set_status("connecting");
         }
     } else if (event_base == WIFI_EVENT && event_id == WIFI_EVENT_STA_STOP) {
+        cancel_reconnect_timer();
         s_started = false;
         s_connected = false;
     } else if (event_base == WIFI_EVENT && event_id == WIFI_EVENT_STA_DISCONNECTED) {
@@ -141,14 +208,24 @@ static void wifi_event_handler(void *arg, esp_event_base_t event_base,
             ESP_LOGI(TAG, "WiFi disconnected for credential update");
             return;
         }
-        ESP_LOGW(TAG, "WiFi disconnected%s", s_has_credentials ? ", reconnecting..." : "");
+        wifi_event_sta_disconnected_t *disc = (wifi_event_sta_disconnected_t *)event_data;
+        uint8_t reason = disc ? disc->reason : 0;
+        bool was_connected = s_connected;
         s_connected = false;
-        set_status(s_has_credentials ? "disconnected" : "not_configured");
+        ESP_LOGW(TAG, "WiFi disconnected (reason=%u)%s", reason,
+                 s_has_credentials ? ", scheduling reconnect..." : "");
+        const char *next_status = "not_configured";
         if (s_has_credentials) {
-            esp_wifi_connect();
+            next_status = was_connected ? "disconnected" : disconnect_reason_to_status(reason);
+        }
+        set_status(next_status);
+        if (s_has_credentials) {
+            schedule_reconnect();
         }
     } else if (event_base == IP_EVENT && event_id == IP_EVENT_STA_GOT_IP) {
         ip_event_got_ip_t *event = (ip_event_got_ip_t *)event_data;
+        cancel_reconnect_timer();
+        s_reconnect_attempt = 0;
         ESP_LOGI(TAG, "WiFi connected! IP: " IPSTR, IP2STR(&event->ip_info.ip));
         bool newly_connected = !s_connected;
         s_connected = true;
@@ -183,13 +260,29 @@ esp_err_t wifi_init(void)
     if (s_has_credentials) {
         ESP_ERROR_CHECK(apply_credentials());
     }
-    ESP_ERROR_CHECK(esp_wifi_set_ps(WIFI_PS_NONE));
-    ESP_ERROR_CHECK(esp_wifi_start());
+    ESP_ERROR_CHECK(esp_wifi_set_ps(WIFI_PS_MIN_MODEM));
+    return ESP_OK;
+}
 
+esp_err_t wifi_start(void)
+{
+    esp_err_t err = esp_wifi_start();
+    if (err != ESP_OK) {
+        return err;
+    }
     if (!s_has_credentials) {
         ESP_LOGW(TAG, "WiFi credentials missing; use BLE provisioning");
     }
     return ESP_OK;
+}
+
+void wifi_disconnect(void)
+{
+    s_reconfiguring = true;
+    cancel_reconnect_timer();
+    if (s_started) {
+        esp_wifi_disconnect();
+    }
 }
 
 esp_err_t wifi_set_credentials(const char *ssid, const char *password)

@@ -36,6 +36,7 @@ static std::string s_device_name;
 static char s_bt_mac[18] = {0};
 static TaskHandle_t s_advertising_task = nullptr;
 static TaskHandle_t s_status_notify_task = nullptr;
+static TaskHandle_t s_subscribe_notify_task = nullptr;
 
 static void ensure_bt_mac_loaded(void)
 {
@@ -142,6 +143,7 @@ static bool valid_device_name(const std::string &name)
 
 static void restart_after_name_change(void *arg)
 {
+    wifi_disconnect();
     vTaskDelay(pdMS_TO_TICKS(800));
     esp_restart();
 }
@@ -156,6 +158,21 @@ static void notify_current_status_task(void *arg)
         vTaskDelay(pdMS_TO_TICKS(500));
     }
     s_status_notify_task = nullptr;
+    vTaskDelete(nullptr);
+}
+
+static void notify_on_subscribe_task(void *arg)
+{
+    (void)arg;
+    vTaskDelay(pdMS_TO_TICKS(100));
+    if (s_device_connected) {
+        update_status(wifi_get_status_text());
+    }
+    vTaskDelay(pdMS_TO_TICKS(300));
+    if (s_device_connected) {
+        update_status(wifi_get_status_text());
+    }
+    s_subscribe_notify_task = nullptr;
     vTaskDelete(nullptr);
 }
 
@@ -189,6 +206,18 @@ class StatusCallbacks : public BLECharacteristicCallbacks {
         }
     }
 #endif
+};
+
+class StatusCccdCallbacks : public BLEDescriptorCallbacks {
+    void onWrite(BLEDescriptor *descriptor) override {
+        uint8_t *val = descriptor ? descriptor->getValue() : nullptr;
+        size_t len = descriptor ? descriptor->getLength() : 0;
+        if (val && len >= 1 && (val[0] & 0x03) != 0 && s_device_connected && !s_subscribe_notify_task) {
+            ESP_LOGI(TAG, "BLE status notify subscribed, pushing '%s'", wifi_get_status_text());
+            xTaskCreate(notify_on_subscribe_task, "ble_sub_notify", 2048,
+                        nullptr, 3, &s_subscribe_notify_task);
+        }
+    }
 };
 
 class ServerCallbacks : public BLEServerCallbacks {
@@ -308,7 +337,9 @@ esp_err_t ble_service_init(void)
         BLECharacteristic::PROPERTY_READ | BLECharacteristic::PROPERTY_NOTIFY
     );
     s_status_char->setCallbacks(new StatusCallbacks());
-    s_status_char->addDescriptor(new BLE2902());
+    BLE2902 *status_cccd = new BLE2902();
+    status_cccd->setCallbacks(new StatusCccdCallbacks());
+    s_status_char->addDescriptor(status_cccd);
     update_status(wifi_get_status_text());
 
     BLECharacteristic *name_char = service->createCharacteristic(

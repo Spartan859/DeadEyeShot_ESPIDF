@@ -266,6 +266,9 @@ void app_main(void)
     // Init BLE provisioning
     ESP_ERROR_CHECK(ble_service_init());
 
+    // Start WiFi after BLE is initialized and status callback is bound
+    ESP_ERROR_CHECK(wifi_start());
+
     camera_request_active(false);
 
     // Init trigger GPIO
