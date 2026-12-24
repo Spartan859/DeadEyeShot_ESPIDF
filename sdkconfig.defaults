@@ -39,3 +39,8 @@ CONFIG_FREERTOS_HZ=1000
 
 # WebSocket video stream
 CONFIG_HTTPD_WS_SUPPORT=y
+
+# Force WPA2-PSK on WPA2/WPA3 transition hotspots to avoid PMF/SAE deadlock after hard reboot
+CONFIG_ESP_WIFI_ENABLE_WPA3_SAE=n
+CONFIG_ESP_WIFI_ENABLE_SAE_PK=n
+CONFIG_ESP_WIFI_ENABLE_SAE_H2E=n

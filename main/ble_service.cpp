@@ -142,6 +142,7 @@ static bool valid_device_name(const std::string &name)
 
 static void restart_after_name_change(void *arg)
 {
+    wifi_disconnect();
     vTaskDelay(pdMS_TO_TICKS(800));
     esp_restart();
 }
